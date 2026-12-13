@@ -177,12 +177,13 @@ function render() {
     h("div", { class: "card" },
       h("div", { class: "row" },
         h("label", { class: "btn primary", style: "margin:0;color:var(--accink);background:var(--acc);display:inline-flex;align-items:center" }, "＋ 加入遊戲存檔（.json）", h("input", { type: "file", accept: ".json,application/json", multiple: true, hidden: true, onchange: e => addFiles([...e.target.files], e.target) })),
+        h("button", { onclick: pasteGameCode }, "貼上遊戲存檔碼"),
         h("button", { onclick: exportVault }, "匯出保險箱檔案"),
         h("button", { onclick: importVaultDialog }, "匯入別的保險箱"),
         h("span", { class: "grow" }),
         h("button", { onclick: changePass }, "更換口令"),
         h("button", { onclick: lock }, "鎖定")),
-      h("p", { class: "small", style: "margin:10px 0 0" }, "在遊戲選角畫面按「匯出存檔」得到 .json，再從這裡加入；要玩時按「取出」得到 .json，回遊戲按「匯入存檔」。")),
+      h("p", { class: "small", style: "margin:10px 0 0" }, "放進來：遊戲選角畫面按「匯出存檔」得到 .json（或有安裝補丁的伺服器按「複製存檔碼」），再加入／貼上這裡。拿出去：按「取出」得到 .json 回遊戲「匯入存檔」，或按「複製遊戲碼」到遊戲「貼上存檔碼」。")),
     banner,
     vault.entries.length > 4 ? h("input", { type: "text", placeholder: "搜尋名稱、伺服器、備註、角色…", value: filter, oninput: e => { filter = e.target.value; render(); document.querySelector("input[type=text]")?.focus(); } }) : null,
     list.length ? list.map(entryCard) : h("div", { class: "card" }, vault.entries.length ? "沒有符合的存檔。" : "保險箱是空的。按「＋ 加入遊戲存檔」開始。")].flat().filter(Boolean));
@@ -195,7 +196,8 @@ function entryCard(e) {
     e.note ? h("p", { class: "note" }, e.note) : null,
     h("div", { class: "row" },
       h("button", { class: "primary", onclick: () => takeOut(e) }, "取出（下載 .json）"),
-      h("button", { onclick: () => copyEntry(e) }, "複製存檔碼"),
+      h("button", { onclick: () => copyGameCode(e) }, "複製遊戲碼"),
+      h("button", { onclick: () => copyEntry(e) }, "複製保險箱碼"),
       h("button", { onclick: () => editEntry(e) }, "編輯備註"),
       h("button", { class: "danger", onclick: () => removeEntry(e) }, "刪除")));
 }
@@ -203,18 +205,22 @@ function entryCard(e) {
 /* ---------- 功能 ---------- */
 async function addFiles(files, input) {
   if (input) input.value = "";
-  const added = [], skipped = [], bad = [];
-  for (const f of files) {
+  const items = [], bad = [];
+  for (const f of files) { try { if (f.size > 16 * 1024 * 1024) throw 0; items.push({ name: f.name, text: await f.text() }); } catch { bad.push(f.name); } }
+  await addTexts(items, bad);
+}
+async function addTexts(items, bad = []) {
+  const added = [], skipped = [];
+  for (const it of items) {
     try {
-      if (f.size > 16 * 1024 * 1024) throw 0;
-      const text = await f.text(), save = parseSave(text), hash = await sha(text);
-      if (vault.entries.some(x => x.hash === hash)) { skipped.push(f.name); continue; }
-      added.push({ f, save, hash, text });
-    } catch { bad.push(f.name); }
+      const save = parseSave(it.text), hash = await sha(it.text);
+      if (vault.entries.some(x => x.hash === hash)) { skipped.push(it.name); continue; }
+      added.push({ name: it.name, save, hash });
+    } catch { bad.push(it.name); }
   }
   for (const a of added) {
     const chars = summarize(a.save);
-    const ok = await editForm({ title: chars.map(c => c.name).join("、") || "未命名存檔", server: lsGet("rov.server", ""), note: "" }, `加入：${a.f.name}`);
+    const ok = await editForm({ title: chars.map(c => c.name).join("、") || "未命名存檔", server: lsGet("rov.server", ""), note: "" }, `加入：${a.name}`);
     if (!ok) continue;
     lsSet("rov.server", ok.server);
     const now = new Date().toISOString();
@@ -222,8 +228,89 @@ async function addFiles(files, input) {
     await persist();
   }
   render();
-  const msg = [added.length ? `已處理 ${added.length} 個存檔。` : "", skipped.length ? `已在保險箱裡（略過）：${skipped.join("、")}` : "", bad.length ? `不是有效的 RO Survivors 存檔（略過）：${bad.join("、")}` : ""].filter(Boolean).join("\n");
+  const msg = [skipped.length ? `已在保險箱裡（略過）：${skipped.join("、")}` : "", bad.length ? `不是有效的 RO Survivors 存檔（略過）：${bad.join("、")}` : ""].filter(Boolean).join("\n");
   if (skipped.length || bad.length) await tell("加入結果", msg);
+}
+// 遊戲 MOD「複製存檔碼」產生的 ROS1- 文字碼（gzip 後的存檔，沒有加密；可為高密度 ROS1Z、可分段）
+const ROSCODE = (() => {
+  // ===== 存檔碼編碼（MOD 與保險箱共用，內容相同）=====
+  // ROS1-<base64url(gzip(JSON))>            標準（ASCII）
+  // ROS1Z-<中文字碼(gzip(JSON))>             高密度：每個中文字放 14 位元，字數約少 40%
+  // ROS1~2/5-…  / ROS1Z~2/5-…               分段碼：第 2 段、共 5 段
+  const PREFIX = "ROS1", MAXBYTES = 16 * 1024 * 1024, DENSE0 = 0x4e00;
+  const b64 = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+  const unb64 = t => { const s = atob(t.replace(/-/g, "+").replace(/_/g, "/")); const o = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) o[i] = s.charCodeAt(i); return o; };
+  function toDense(bytes) {
+    const out = [String.fromCharCode(DENSE0 + (bytes.length >>> 14)), String.fromCharCode(DENSE0 + (bytes.length & 0x3fff))];
+    let acc = 0, bits = 0;
+    for (const b of bytes) { acc = (acc << 8) | b; bits += 8; while (bits >= 14) { out.push(String.fromCharCode(DENSE0 + ((acc >>> (bits - 14)) & 0x3fff))); bits -= 14; acc &= (1 << bits) - 1; } }
+    if (bits) out.push(String.fromCharCode(DENSE0 + ((acc << (14 - bits)) & 0x3fff)));
+    return out.join("");
+  }
+  function fromDense(s) {
+    if (s.length < 2) throw new Error("short");
+    const v = i => { const x = s.charCodeAt(i) - DENSE0; if (x < 0 || x > 0x3fff) throw new Error("char"); return x; };
+    const len = (v(0) << 14) | v(1); if (len > MAXBYTES) throw new Error("big");
+    const out = new Uint8Array(len); let acc = 0, bits = 0, n = 0;
+    for (let i = 2; n < len; i++) { if (i >= s.length) throw new Error("short"); acc = (acc << 14) | v(i); bits += 14; while (bits >= 8 && n < len) { out[n++] = (acc >>> (bits - 8)) & 255; bits -= 8; acc &= (1 << bits) - 1; } }
+    return out;
+  }
+  async function gz(bytes) { return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer()); }
+  async function gunzip(raw) {
+    const ds = new DecompressionStream("gzip"), w = ds.writable.getWriter();
+    w.write(raw).catch(() => {}); w.close().catch(() => {});
+    const r = ds.readable.getReader(), parts = []; let n = 0;
+    for (;;) { const { done, value } = await r.read(); if (done) break; n += value.length; if (n > MAXBYTES) throw new Error("big"); parts.push(value); }
+    return new TextDecoder().decode(await new Blob(parts).arrayBuffer());
+  }
+  // 文字 → 存檔碼（陣列；size>0 時每段最多 size 個字元）
+  async function encodeCodes(text, { dense = false, size = 0 } = {}) {
+    const bytes = await gz(new TextEncoder().encode(text));
+    const body = dense ? toDense(bytes) : b64(bytes), head = PREFIX + (dense ? "Z" : "");
+    const n = size > 0 ? Math.max(1, Math.ceil(body.length / size)) : 1;
+    if (n === 1) return [`${head}-${body}`];
+    const per = Math.ceil(body.length / n);
+    return Array.from({ length: n }, (_, k) => `${head}~${k + 1}/${n}-${body.slice(k * per, (k + 1) * per)}`);
+  }
+  // 存檔碼（可含多段、順序不拘、中間有空白換行）→ 文字。缺段會丟出帶 .missing 的錯誤
+  async function decodeCodes(input) {
+    const re = /ROS1(Z?)(?:~(\d+)\/(\d+))?-(\S+)/g, parts = new Map(); let m, dense = null, total = null, single = null;
+    while ((m = re.exec(String(input)))) {
+      const z = m[1] === "Z", k = m[2] ? +m[2] : 1, n = m[3] ? +m[3] : 1;
+      if (dense === null) { dense = z; total = n; } else if (dense !== z || total !== n) throw new Error("mixed");
+      if (n === 1 && m[2] === undefined) single = m[4]; else parts.set(k, m[4]);
+    }
+    if (dense === null) throw new Error("prefix");
+    let body;
+    if (single !== null && total === 1) body = single;
+    else {
+      const missing = []; for (let k = 1; k <= total; k++) if (!parts.has(k)) missing.push(k);
+      if (missing.length) { const e = new Error("missing"); e.missing = missing; e.total = total; throw e; }
+      body = Array.from({ length: total }, (_, i) => parts.get(i + 1)).join("");
+    }
+    const text = await gunzip(dense ? fromDense(body) : unb64(body)); JSON.parse(text); return text;
+  }
+
+  return { encodeCodes, decodeCodes };
+})();
+async function pasteGameCode() {
+  const area = h("textarea", { placeholder: "ROS1-…（遊戲裡按「複製存檔碼」得到的文字，多段可一次全部貼上）" }), err = h("div", { class: "err" });
+  let text = null;
+  const r = await ask("貼上遊戲存檔碼", h("div", {}, h("p", { class: "small" }, "在遊戲選角畫面按「複製存檔碼」，回到這裡貼上，不用下載檔案。分成多段的碼可以一次全部貼上，順序不拘；缺了哪一段會告訴你。"), area, err),
+    [{ label: "取消", value: null }, { label: "加入", primary: true, value: "ok", run: async () => {
+      try { text = await ROSCODE.decodeCodes(area.value); parseSave(text); }
+      catch (e) { err.textContent = e.missing ? `還缺第 ${e.missing.join("、")} 段（共 ${e.total} 段），請把缺的貼在後面再按「加入」。` : "這不是有效的遊戲存檔碼（請確認有完整複製，開頭是 ROS1）。"; return false; }
+    } }]);
+  if (r === "ok" && text) await addTexts([{ name: "貼上的存檔碼", text }]);
+}
+async function copyGameCode(e) {
+  const dense = h("input", { type: "checkbox", checked: true }), size = h("select", {}, [[0, "不分段"], [2000, "每段 2000 字（Discord）"], [4500, "每段 4500 字（LINE）"], [10000, "每段 10000 字"]].map(([v, t]) => h("option", { value: v }, t)));
+  const r = await ask("複製給遊戲用的碼", h("div", {}, h("p", { class: "small" }, "這段碼沒有加密（跟遊戲匯出的存檔檔案一樣），任何拿到的人都能讀。只在要貼回遊戲時使用，不要貼在公開的地方。"),
+    h("label", {}, dense, " 高密度（用中文字編碼，字數約少 40%）"), h("label", {}, "分段：", size)), [{ label: "取消", value: null }, { label: "複製", primary: true, value: "ok" }]);
+  if (r !== "ok") return;
+  const codes = await ROSCODE.encodeCodes(JSON.stringify(e.save), { dense: dense.checked, size: +size.value }), code = codes.join("\n\n"), total = codes.reduce((a, c) => a + c.length, 0);
+  try { await navigator.clipboard.writeText(code); await tell("已複製", `已複製（${total.toLocaleString()} 字元，${codes.length} 段）。到遊戲選角畫面按「貼上存檔碼」貼上即可（多段可一次全部貼上）。`); }
+  catch { await ask("遊戲存檔碼", h("textarea", { readonly: true, onfocus: x => x.target.select() }, code), [{ label: "關閉", primary: true, value: true }]); }
 }
 async function editForm(init, title) {
   const t = h("input", { type: "text", value: init.title, maxlength: 80 }), s = h("input", { type: "text", value: init.server, maxlength: 40, placeholder: "例如：我的伺服器、小明的站", list: "servers" });
