@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>RO 存檔保險箱</title>
+<style>
+:root{--bg:#f4f1ea;--card:#fffdf8;--ink:#2a2620;--sub:#6d665a;--line:#ddd5c4;--acc:#2f5d9b;--accink:#fff;--warn:#b4560a;--warnbg:#fff1df;--bad:#b3261e;--ok:#2d7a3e}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#17191d;--card:#20242a;--ink:#ece8df;--sub:#a49d8f;--line:#363b44;--acc:#6ea0e6;--accink:#101419;--warn:#f0a35e;--warnbg:#3a2a18;--bad:#ff8a80;--ok:#7fd28f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px 16px 80px}
+h1{font-size:1.5rem;margin:.2em 0 .1em}
+.sub{color:var(--sub);margin:0 0 1rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin:12px 0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grow{flex:1 1 auto}
+button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:9px 14px;cursor:pointer;min-height:42px}
+button:hover{border-color:var(--acc)}
+button.primary{background:var(--acc);color:var(--accink);border-color:var(--acc)}
+button.danger{color:var(--bad)}
+button:disabled{opacity:.5;cursor:default}
+input[type=text],input[type=password],textarea,select{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+textarea{min-height:90px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.85rem}
+label{display:block;font-size:.9rem;color:var(--sub);margin:10px 0 4px}
+.banner{border-radius:10px;padding:10px 14px;margin:12px 0;background:var(--warnbg);color:var(--warn);border:1px solid var(--warn)}
+.banner.ok{background:transparent;color:var(--ok);border-color:var(--ok)}
+.entry h3{margin:0 0 2px;font-size:1.05rem;word-break:break-word}
+.meta{color:var(--sub);font-size:.88rem}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chip{border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:.85rem}
+.note{white-space:pre-wrap;word-break:break-word;margin:6px 0}
+.tag{display:inline-block;background:var(--acc);color:var(--accink);border-radius:6px;padding:0 8px;font-size:.8rem;margin-right:6px}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);max-width:min(560px,94vw);width:100%;padding:18px}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+.meter{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:6px}.meter i{display:block;height:100%;width:0;background:var(--bad);transition:width .2s}
+.small{font-size:.85rem;color:var(--sub)}
+.hidden{display:none!important}
+.err{color:var(--bad);min-height:1.2em;margin:6px 0 0;font-size:.9rem}
+ul.plain{margin:6px 0;padding-left:1.2em}
+</style>
+</head>
+<body>
+<main>
+  <h1>RO 存檔保險箱</h1>
+  <p class="sub">把不同伺服器、不同角色的存檔收在同一個地方，加上備註；用一個加密檔案帶著走，手機和電腦通用。</p>
+  <div id="app"></div>
+  <p class="small" style="margin-top:28px">這個頁面完全在你的瀏覽器裡運作，不會連到任何網路、也不會把存檔上傳到任何地方（頁面本身已封鎖對外連線）。存檔和口令都只由你自己保管；忘記口令沒有任何人能救回，請務必另外備份保險箱檔案。</p>
+</main>
+<dialog id="dlg"></dialog>
+<script>
+"use strict";
+/* ---------- 小工具 ---------- */
+const enc = new TextEncoder(), dec = new TextDecoder();
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v; else if (k.startsWith("on")) el[k] = v; else if (v !== false && v != null) el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return el;
+};
+const b64 = bytes => { let s = ""; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64 = text => { const s = text.replace(/-/g, "+").replace(/_/g, "/"); const bin = atob(s + "=".repeat((4 - s.length % 4) % 4)); return Uint8Array.from(bin, c => c.charCodeAt(0)); };
+const uid = () => b64(crypto.getRandomValues(new Uint8Array(12)));
+const fmtDate = iso => { const d = new Date(iso); return Number.isFinite(+d) ? d.toLocaleString("zh-TW", { hour12: false }) : "未知"; };
+const fmtSize = n => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(0) + " KB" : (n / 1048576).toFixed(1) + " MB";
+const sha = async text => b64(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text))));
+const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+
+/* ---------- 加密 / 檔案格式 ----------
+   檔案： "ROV1"(4) | 壓縮旗標(1) | PBKDF2 次數(4) | salt(16) | iv(12) | AES-GCM 密文（標頭視為驗證資料）
+   內容： gzip(JSON({v:1, entries:[…]})) */
+const ITER = 600000, MAGIC = [0x52, 0x4f, 0x56, 0x31];
+const deriveKey = (pass, salt, iter) => crypto.subtle.importKey("raw", enc.encode(pass.normalize("NFKC")), "PBKDF2", false, ["deriveKey"])
+  .then(base => crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt, iterations: iter }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
+async function seal(vault, ctx) {
+  let body = enc.encode(JSON.stringify(vault)), flag = 0;
+  if (typeof CompressionStream === "function") { body = await pipe(body, new CompressionStream("gzip")); flag = 1; }
+  const head = new Uint8Array(4 + 1 + 4 + 16); head.set(MAGIC); head[4] = flag;
+  new DataView(head.buffer).setUint32(5, ctx.iter); head.set(ctx.salt, 9);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: head }, ctx.key, body));
+  const out = new Uint8Array(head.length + 12 + ct.length); out.set(head); out.set(iv, head.length); out.set(ct, head.length + 12);
+  return out;
+}
+async function open(bytes, pass) {
+  if (bytes.length < 60 || MAGIC.some((b, i) => bytes[i] !== b)) throw new Error("format");
+  const flag = bytes[4], iter = new DataView(bytes.buffer, bytes.byteOffset).getUint32(5);
+  if (iter < 100000 || iter > 5000000) throw new Error("format");
+  const head = bytes.slice(0, 25), salt = bytes.slice(9, 25), iv = bytes.slice(25, 37), ct = bytes.slice(37);
+  const key = await deriveKey(pass, salt, iter);
+  let body;
+  try { body = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: head }, key, ct)); } catch { throw new Error("pass"); }
+  if (flag === 1) body = await pipe(body, new DecompressionStream("gzip"));
+  const vault = JSON.parse(dec.decode(body));
+  if (!vault || vault.v !== 1 || !Array.isArray(vault.entries)) throw new Error("format");
+  return { vault, ctx: { key, salt, iter } };
+}
+const newCtx = async pass => { const salt = crypto.getRandomValues(new Uint8Array(16)); return { salt, iter: ITER, key: await deriveKey(pass, salt, ITER) }; };
+const toBytes = text => {   // 檔案內容或貼上的文字碼
+  const t = text.trim().replace(/\s+/g, "");
+  if (!/^ROV1-[A-Za-z0-9_-]+$/.test(t)) throw new Error("format");
+  return unb64(t.slice(5));
+};
+
+/* ---------- 本機保存（IndexedDB，保存的是已加密的內容） ---------- */
+const idb = () => new Promise((res, rej) => { const r = indexedDB.open("ro-save-vault", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const kv = async (mode, fn) => { const db = await idb(); return new Promise((res, rej) => { const tx = db.transaction("kv", mode); const out = fn(tx.objectStore("kv")); tx.oncomplete = () => res(out.result); tx.onerror = () => rej(tx.error); }); };
+const loadLocal = async () => { try { return await kv("readonly", s => s.get("vault")); } catch { return null; } };
+const saveLocal = bytes => kv("readwrite", s => s.put(bytes, "vault"));
+const wipeLocal = () => kv("readwrite", s => s.delete("vault"));
+const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+
+/* ---------- 狀態 ---------- */
+let vault = null, ctx = null, pass = "", dirty = 0, filter = "";
+const app = document.getElementById("app"), dlg = document.getElementById("dlg");
+
+/* ---------- 對話框 ---------- */
+function ask(title, body, buttons) {
+  return new Promise(resolve => {
+    dlg.replaceChildren(h("h2", { style: "margin:0 0 8px;font-size:1.15rem" }, title), body,
+      h("div", { class: "row", style: "margin-top:14px;justify-content:flex-end" }, buttons.map(b => h("button", { class: b.primary ? "primary" : b.danger ? "danger" : "", type: "button", onclick: async () => { if (b.run && (await b.run()) === false) return; dlg.close(); resolve(b.value); } }, b.label))));
+    dlg.oncancel = () => resolve(undefined);
+    dlg.showModal();
+  });
+}
+const tell = (title, text) => ask(title, h("p", { class: "note" }, text), [{ label: "知道了", primary: true, value: true }]);
+const confirmBox = (title, text, label = "確定", danger = false) => ask(title, h("p", { class: "note" }, text), [{ label: "取消", value: false }, { label, primary: !danger, danger, value: true }]);
+
+/* ---------- 口令檢查 ---------- */
+const WEAK = new Set(["12345678", "123456789", "1234567890", "password", "11111111", "00000000", "qwertyui", "abc12345", "iloveyou", "88888888", "987654321"]);
+function passScore(p) { let s = Math.min(p.length, 16) * 4; if (/[a-z]/.test(p) && /[A-Z]/.test(p)) s += 8; if (/\d/.test(p) && /\D/.test(p)) s += 8; if (/[^A-Za-z0-9]/.test(p)) s += 8; if (new Set(p).size < 4) s = 10; return Math.min(100, s); }
+const passProblem = p => p.length < 8 ? "口令至少 8 個字" : WEAK.has(p.toLowerCase()) || /^(.)\1+$/.test(p) || (/^\d+$/.test(p) && p.length < 10) ? "口令太容易被猜到，請換一個（可以用一句只有你知道的話）" : "";
+function passFields(confirmToo) {
+  const a = h("input", { type: "password", autocomplete: "new-password", placeholder: "至少 8 個字" });
+  const b = confirmToo ? h("input", { type: "password", autocomplete: "new-password", placeholder: "再輸入一次" }) : null;
+  const bar = h("i"), err = h("div", { class: "err" });
+  a.oninput = () => { bar.style.width = passScore(a.value) + "%"; bar.style.background = passScore(a.value) > 60 ? "var(--ok)" : passScore(a.value) > 40 ? "var(--warn)" : "var(--bad)"; };
+  const node = h("div", {}, h("label", {}, "口令"), a, h("div", { class: "meter" }, bar), confirmToo ? [h("label", {}, "確認口令"), b] : null, err);
+  const check = () => { const p = passProblem(a.value) || (b && a.value !== b.value ? "兩次輸入的口令不一樣" : ""); err.textContent = p; return p ? null : a.value; };
+  return { node, input: a, check, value: () => a.value, focus: () => a.focus() };
+}
+
+/* ---------- 存檔解析 ---------- */
+const FORMAT = "ro-survivors-save", CHARS = "ro-survivors.characters.v1", UNSAFE = new Set(["__proto__", "constructor", "prototype"]);
+function parseSave(text) {
+  const save = JSON.parse(text.replace(/^﻿/, ""), (k, v) => { if (UNSAFE.has(k)) throw new Error("bad"); return v; });
+  if (!save || save.format !== FORMAT || save.version !== 1 || typeof save.exportedAt !== "string" || !save.data || !Array.isArray(save.data[CHARS])) throw new Error("bad");
+  return save;
+}
+const summarize = save => save.data[CHARS].slice().sort((a, b) => (a.slot ?? 0) - (b.slot ?? 0)).map(c => ({ name: String(c.name ?? "?").slice(0, 16), job: String(c.job ?? "?"), level: c.level ?? 1, jobLevel: c.jobLevel ?? 1 }));
+
+/* ---------- 保存與備份提醒 ---------- */
+async function persist() {
+  dirty++;
+  vault.updatedAt = new Date().toISOString();
+  try { await saveLocal(await seal(vault, ctx)); } catch { await tell("無法存在這個瀏覽器", "這個瀏覽器不允許保存資料（可能是無痕模式）。請務必按「匯出保險箱檔案」自己保存。"); }
+  lsSet("rov.dirty", String(dirty));
+}
+const lastExport = () => Number(lsGet("rov.lastExport", "0"));
+
+/* ---------- 畫面 ---------- */
+function render() {
+  if (!vault) return;
+  const days = lastExport() ? Math.floor((Date.now() - lastExport()) / 864e5) : null;
+  const pending = Number(lsGet("rov.dirty", "0"));
+  const banner = !vault.entries.length ? null
+    : !lastExport() ? h("div", { class: "banner" }, "你還沒有匯出過保險箱檔案。目前資料只在這個瀏覽器裡，清除網站資料就會消失，請先按「匯出保險箱檔案」存一份。")
+    : pending > 0 ? h("div", { class: "banner" }, `自上次匯出（${days} 天前）後有 ${pending} 項變更尚未備份，建議重新匯出。`)
+    : h("div", { class: "banner ok" }, "備份是最新的。");
+  const list = vault.entries.filter(e => !filter || [e.title, e.server, e.note, ...e.chars.map(c => c.name)].join(" ").toLowerCase().includes(filter.toLowerCase()))
+    .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+  app.replaceChildren(...[
+    h("div", { class: "card" },
+      h("div", { class: "row" },
+        h("label", { class: "btn primary", style: "margin:0;color:var(--accink);background:var(--acc);display:inline-flex;align-items:center" }, "＋ 加入遊戲存檔（.json）", h("input", { type: "file", accept: ".json,application/json", multiple: true, hidden: true, onchange: e => addFiles([...e.target.files], e.target) })),
+        h("button", { onclick: exportVault }, "匯出保險箱檔案"),
+        h("button", { onclick: importVaultDialog }, "匯入別的保險箱"),
+        h("span", { class: "grow" }),
+        h("button", { onclick: changePass }, "更換口令"),
+        h("button", { onclick: lock }, "鎖定")),
+      h("p", { class: "small", style: "margin:10px 0 0" }, "在遊戲選角畫面按「匯出存檔」得到 .json，再從這裡加入；要玩時按「取出」得到 .json，回遊戲按「匯入存檔」。")),
+    banner,
+    vault.entries.length > 4 ? h("input", { type: "text", placeholder: "搜尋名稱、伺服器、備註、角色…", value: filter, oninput: e => { filter = e.target.value; render(); document.querySelector("input[type=text]")?.focus(); } }) : null,
+    list.length ? list.map(entryCard) : h("div", { class: "card" }, vault.entries.length ? "沒有符合的存檔。" : "保險箱是空的。按「＋ 加入遊戲存檔」開始。")].flat().filter(Boolean));
+}
+function entryCard(e) {
+  return h("div", { class: "card entry" },
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("h3", {}, e.server ? h("span", { class: "tag" }, e.server) : null, e.title),
+      h("div", { class: "meta" }, `存檔時間 ${fmtDate(e.exportedAt)} · 大小 ${fmtSize(JSON.stringify(e.save).length)}`))),
+    h("div", { class: "chips" }, e.chars.map(c => h("span", { class: "chip" }, `${c.name} · ${c.job} · Lv ${c.level}/${c.jobLevel}`))),
+    e.note ? h("p", { class: "note" }, e.note) : null,
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: () => takeOut(e) }, "取出（下載 .json）"),
+      h("button", { onclick: () => copyEntry(e) }, "複製存檔碼"),
+      h("button", { onclick: () => editEntry(e) }, "編輯備註"),
+      h("button", { class: "danger", onclick: () => removeEntry(e) }, "刪除")));
+}
+
+/* ---------- 功能 ---------- */
+async function addFiles(files, input) {
+  if (input) input.value = "";
+  const added = [], skipped = [], bad = [];
+  for (const f of files) {
+    try {
+      if (f.size > 16 * 1024 * 1024) throw 0;
+      const text = await f.text(), save = parseSave(text), hash = await sha(text);
+      if (vault.entries.some(x => x.hash === hash)) { skipped.push(f.name); continue; }
+      added.push({ f, save, hash, text });
+    } catch { bad.push(f.name); }
+  }
+  for (const a of added) {
+    const chars = summarize(a.save);
+    const ok = await editForm({ title: chars.map(c => c.name).join("、") || "未命名存檔", server: lsGet("rov.server", ""), note: "" }, `加入：${a.f.name}`);
+    if (!ok) continue;
+    lsSet("rov.server", ok.server);
+    const now = new Date().toISOString();
+    vault.entries.push({ id: uid(), ...ok, addedAt: now, updatedAt: now, exportedAt: a.save.exportedAt, chars, hash: a.hash, save: a.save });
+    await persist();
+  }
+  render();
+  const msg = [added.length ? `已處理 ${added.length} 個存檔。` : "", skipped.length ? `已在保險箱裡（略過）：${skipped.join("、")}` : "", bad.length ? `不是有效的 RO Survivors 存檔（略過）：${bad.join("、")}` : ""].filter(Boolean).join("\n");
+  if (skipped.length || bad.length) await tell("加入結果", msg);
+}
+async function editForm(init, title) {
+  const t = h("input", { type: "text", value: init.title, maxlength: 80 }), s = h("input", { type: "text", value: init.server, maxlength: 40, placeholder: "例如：我的伺服器、小明的站", list: "servers" });
+  const dl = h("datalist", { id: "servers" }, [...new Set(vault.entries.map(e => e.server).filter(Boolean))].map(v => h("option", { value: v })));
+  const n = h("textarea", { maxlength: 600, placeholder: "例如：哪個職業、打到哪個關卡、為什麼存這一份" }, init.note);
+  const r = await ask(title, h("div", {}, h("label", {}, "名稱"), t, h("label", {}, "來自哪個伺服器"), s, dl, h("label", {}, "備註"), n),
+    [{ label: "取消", value: null }, { label: "儲存", primary: true, value: "ok" }]);
+  return r === "ok" ? { title: t.value.trim() || init.title, server: s.value.trim(), note: n.value.trim() } : null;
+}
+async function copyEntry(e) {   // 只含這一份存檔的加密文字碼；到另一個保險箱用「匯入別的保險箱」貼上即可
+  const code = "ROV1-" + b64(await seal({ v: 1, createdAt: vault.createdAt, updatedAt: new Date().toISOString(), entries: [e] }, ctx));
+  try { await navigator.clipboard.writeText(code); await tell("已複製", `「${e.title}」的存檔碼已複製（${code.length} 字元，已用你的口令加密）。\n到另一個保險箱按「匯入別的保險箱」，貼上文字碼並輸入同一個口令即可。`); }
+  catch { await ask("存檔碼", h("textarea", { readonly: true, onfocus: x => x.target.select() }, code), [{ label: "關閉", primary: true, value: true }]); }
+}
+async function editEntry(e) { const r = await editForm(e, "編輯備註"); if (!r) return; Object.assign(e, r, { updatedAt: new Date().toISOString() }); await persist(); render(); }
+async function removeEntry(e) {
+  if (!await confirmBox("刪除存檔", `從保險箱刪除「${e.title}」？\n（如果沒有其他備份，這份存檔就會消失。）`, "刪除", true)) return;
+  vault.entries = vault.entries.filter(x => x !== e); await persist(); render();
+}
+function download(name, blob) {
+  const url = URL.createObjectURL(blob), a = h("a", { href: url, download: name, hidden: true });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+const safeName = s => s.replace(/[^\p{L}\p{N} _-]/gu, "").trim().slice(0, 40) || "save";
+function takeOut(e) {
+  // 與遊戲匯出的格式相同，遊戲的「匯入存檔」可以直接讀取
+  download(`ro-survivors-save-${safeName(e.server ? e.server + "-" + e.title : e.title)}.json`, new Blob([JSON.stringify(e.save, null, 2)], { type: "application/json" }));
+}
+async function exportVault() {
+  const bytes = await seal(vault, ctx);
+  const date = new Date().toISOString().slice(0, 10);
+  const pick = await ask("匯出保險箱", h("div", {}, h("p", { class: "note" }, "保險箱檔案已用你的口令加密，裡面包含所有存檔與備註。請把它存在自己放心的地方（手機相簿檔案、雲端硬碟、傳給自己的聊天室都可以）。"),
+    h("p", { class: "small" }, "文字碼適合很小的保險箱；存檔多的話請用檔案。")),
+    [{ label: "取消", value: null }, { label: "複製文字碼", value: "text" }, { label: "下載檔案", primary: true, value: "file" }]);
+  if (!pick) return;
+  if (pick === "file") download(`ro-save-vault-${date}.rovault`, new Blob([bytes], { type: "application/octet-stream" }));
+  else {
+    const code = "ROV1-" + b64(bytes);
+    try { await navigator.clipboard.writeText(code); await tell("已複製", `文字碼已複製（${code.length} 字元）。貼到你要保存的地方；匯入時貼回來即可。`); }
+    catch { await ask("文字碼", h("textarea", { readonly: true, onfocus: e => e.target.select() }, code), [{ label: "關閉", primary: true, value: true }]); }
+  }
+  lsSet("rov.lastExport", String(Date.now())); lsSet("rov.dirty", "0"); render();
+}
+async function mergeFrom(other) {
+  let added = 0, updated = 0;
+  for (const e of other.entries) {
+    if (!e || typeof e.id !== "string" || !e.save) continue;
+    const mine = vault.entries.find(x => x.id === e.id || (e.hash && x.hash === e.hash));
+    if (!mine) { vault.entries.push(e); added++; }
+    else if ((e.updatedAt || "") > (mine.updatedAt || "")) { Object.assign(mine, e, { id: mine.id }); updated++; }
+  }
+  await persist(); render();
+  return { added, updated };
+}
+async function importVaultDialog() {
+  const file = h("input", { type: "file", accept: ".rovault,application/octet-stream" }), code = h("textarea", { placeholder: "或把文字碼（ROV1- 開頭）貼在這裡" });
+  const p = passFields(false), err = h("div", { class: "err" });
+  let result = null;
+  const r = await ask("匯入別的保險箱", h("div", {}, h("p", { class: "small" }, "會把那個保險箱裡「你這裡沒有的」存檔加進來，不會刪除你現有的存檔。"), h("label", {}, "保險箱檔案"), file, h("label", {}, "文字碼"), code, h("label", {}, "那個保險箱的口令"), p.input, err),
+    [{ label: "取消", value: null }, { label: "匯入", primary: true, value: "ok", run: async () => {
+      try {
+        const bytes = file.files[0] ? new Uint8Array(await file.files[0].arrayBuffer()) : toBytes(code.value);
+        const { vault: other } = await open(bytes, p.value());
+        result = await mergeFrom(other);
+      } catch (e) { err.textContent = e.message === "pass" ? "口令不正確，或檔案已損壞。" : "這不是有效的保險箱檔案或文字碼（請確認有完整複製）。"; return false; }
+    } }]);
+  if (r === "ok" && result) await tell("匯入完成", `新增 ${result.added} 個存檔，更新 ${result.updated} 個。`);
+}
+async function changePass() {
+  const p = passFields(true);
+  const r = await ask("更換口令", h("div", {}, h("p", { class: "small" }, "更換後，舊的保險箱檔案仍然要用舊口令開啟。建議換完重新匯出一份。"), p.node),
+    [{ label: "取消", value: null }, { label: "更換", primary: true, value: "ok", run: () => p.check() ? true : false }]);
+  if (r !== "ok") return;
+  pass = p.value(); ctx = await newCtx(pass); await persist(); await tell("已更換", "口令已更換。請重新匯出保險箱檔案。");
+}
+function lock() { vault = null; ctx = null; pass = ""; start(); }
+
+/* ---------- 開始畫面 ---------- */
+async function start() {
+  const local = await loadLocal();
+  if (local) {
+    const p = passFields(false), err = h("div", { class: "err" });
+    const go = async () => {
+      err.textContent = "";
+      try { const r = await open(local, p.value()); vault = r.vault; ctx = r.ctx; pass = p.value(); render(); }
+      catch (e) { err.textContent = e.message === "pass" ? "口令不正確。" : "保險箱資料損壞，請改用匯出的備份檔。"; }
+    };
+    app.replaceChildren(h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "解鎖保險箱"), h("div", {}, h("label", {}, "口令"), p.input), err,
+      h("div", { class: "row", style: "margin-top:12px" }, h("button", { class: "primary", onclick: go }, "解鎖"), h("button", { onclick: importFresh }, "改用備份檔案開啟"), h("span", { class: "grow" }), h("button", { class: "danger", onclick: wipe }, "清除這個瀏覽器的保險箱"))),
+      h("p", { class: "small" }, "忘記口令時沒有任何方法可以救回；如果你有匯出過保險箱檔案，也同樣需要當時的口令。"));
+    const input = app.querySelector("input[type=password]"); input.onkeydown = e => { if (e.key === "Enter") go(); }; input.focus();
+    return;
+  }
+  const p = passFields(true);
+  app.replaceChildren(h("div", { class: "card" }, h("h2", { style: "margin-top:0" }, "建立你的保險箱"),
+    h("p", {}, "第一次使用：設定一個口令。保險箱內容會用它加密；口令只有你知道，忘記就無法救回。"), p.node,
+    h("div", { class: "row", style: "margin-top:12px" }, h("button", { class: "primary", onclick: async () => {
+      const v = p.check(); if (!v) return;
+      pass = v; ctx = await newCtx(v); vault = { v: 1, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), entries: [] };
+      lsSet("rov.dirty", "0"); lsSet("rov.lastExport", "0"); await persist(); render();
+    } }, "建立"), h("button", { onclick: importFresh }, "我已有保險箱檔案"))));
+}
+async function importFresh() {
+  const file = h("input", { type: "file", accept: ".rovault,application/octet-stream" }), code = h("textarea", { placeholder: "或貼上文字碼（ROV1- 開頭）" }), p = passFields(false), err = h("div", { class: "err" });
+  const pw = h("div", {}, h("label", {}, "保險箱的口令"), p.input);
+  await ask("用備份開啟保險箱", h("div", {}, h("label", {}, "保險箱檔案"), file, h("label", {}, "文字碼"), code, pw, err),
+    [{ label: "取消", value: null }, { label: "開啟", primary: true, value: "ok", run: async () => {
+      try {
+        const bytes = file.files[0] ? new Uint8Array(await file.files[0].arrayBuffer()) : toBytes(code.value);
+        const r = await open(bytes, p.value()); vault = r.vault; ctx = r.ctx; pass = p.value();
+        lsSet("rov.dirty", "0"); lsSet("rov.lastExport", String(Date.now())); await persist(); lsSet("rov.dirty", "0"); render();
+      } catch (e) { err.textContent = e.message === "pass" ? "口令不正確，或檔案已損壞。" : "這不是有效的保險箱檔案或文字碼。"; return false; }
+    } }]);
+}
+async function wipe() {
+  if (!await confirmBox("清除保險箱", "會刪除這個瀏覽器裡的保險箱（包含所有存檔）。如果沒有匯出過備份，資料就永遠消失。確定嗎？", "清除", true)) return;
+  await wipeLocal(); lsSet("rov.dirty", "0"); lsSet("rov.lastExport", "0"); start();
+}
+window.addEventListener("beforeunload", e => { if (vault && Number(lsGet("rov.dirty", "0")) > 0 && !lastExport()) { e.preventDefault(); e.returnValue = ""; } });
+start();
+</script>
+</body>
+</html>
