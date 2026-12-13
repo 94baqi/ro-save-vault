@@ -18,7 +18,7 @@ RO 存檔保險箱（獨立網頁，不改動遊戲、不連網路、不保存�
 - 遊戲存檔碼沒有加密，只貼在自己的剪貼簿/私人筆記；要放雲端請用「複製保險箱碼」或 .rovault（有加密）。
 - 多段碼可一次全貼，順序不拘；缺段會提示。
 
-【你要怎麼放（三選一）】
+【你要怎麼放】
 A（建議）另開一個新的 GitHub repo（例如 ro-save-vault），只放 index.html，開啟 Pages。
    網址就是 https://94baqi.github.io/ro-save-vault/ ，和遊戲 repo、上游同步完全無關，
    也不會被「Discard commits」影響。頁面裡沒有任何存檔資料。
